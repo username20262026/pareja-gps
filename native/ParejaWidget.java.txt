@@ -45,6 +45,7 @@ public class ParejaWidget extends AppWidgetProvider {
         String distLong = "";
         String ago = "";
         String mood = "";
+        long ts = 0;
         Bitmap map = null;
 
         static Data of(int s) {
@@ -86,9 +87,11 @@ public class ParejaWidget extends AppWidgetProvider {
 
     @Override
     public void onUpdate(Context ctx, AppWidgetManager mgr, int[] ids) {
+        // Mientras carga, mostrar lo ultimo que se supo (sin el mapa) en vez de "Cargando..."
+        Data first = cached(ctx.getApplicationContext(), 2);
         for (int i = 0; i < ids.length; i++) {
             int[] sz = size(mgr, ids[i]);
-            mgr.updateAppWidget(ids[i], build(ctx, Data.of(2), kind(), sz[0], sz[1]));
+            push(ctx, mgr, ids[i], first, kind(), sz[0], sz[1]);
         }
         async(ctx);
     }
@@ -144,13 +147,58 @@ public class ParejaWidget extends AppWidgetProvider {
         } catch (Exception e) {
             d = Data.of(4);
         }
+        if (d.state == 1) remember(app, d);
+        else if (d.state == 4) d = cached(app, 4); // sin red: seguir mostrando lo ultimo conocido
         for (int k = 0; k < KINDS.length; k++) {
             if (all[k] == null) continue;
             for (int i = 0; i < all[k].length; i++) {
                 int[] sz = size(mgr, all[k][i]);
-                mgr.updateAppWidget(all[k][i], build(app, d, k, sz[0], sz[1]));
+                push(app, mgr, all[k][i], d, k, sz[0], sz[1]);
             }
         }
+    }
+
+    /** Actualiza un widget; si Android lo rechaza (imagen muy grande, etc.) lo manda sin el mapa. */
+    private static void push(Context ctx, AppWidgetManager mgr, int id, Data d, int kind, int w, int h) {
+        try {
+            mgr.updateAppWidget(id, build(ctx, d, kind, w, h));
+            return;
+        } catch (Exception ignored) {
+        }
+        try {
+            Bitmap keep = d.map;
+            d.map = null;
+            mgr.updateAppWidget(id, build(ctx, d, kind, Math.min(w, 200), Math.min(h, 200)));
+            d.map = keep;
+        } catch (Exception ignored) {
+        }
+    }
+
+    // ---------- Ultimos datos buenos (para no dejar el widget vacio sin conexion) ----------
+    private static void remember(Context ctx, Data d) {
+        try {
+            ctx.getSharedPreferences(TrackService.PREFS, Context.MODE_PRIVATE).edit()
+                .putString("wcName", d.name).putString("wcAvatar", d.avatar)
+                .putString("wcShort", d.distShort).putString("wcLong", d.distLong)
+                .putString("wcMood", d.mood).putLong("wcTs", d.ts)
+                .apply();
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Lo ultimo conocido; si nunca hubo datos, un widget en el estado indicado (2 cargando, 4 sin conexion). */
+    private static Data cached(Context ctx, int fallback) {
+        SharedPreferences sp = ctx.getSharedPreferences(TrackService.PREFS, Context.MODE_PRIVATE);
+        if (!sp.contains("wcTs")) return Data.of(fallback);
+        Data d = Data.of(1);
+        d.name = sp.getString("wcName", "");
+        d.avatar = sp.getString("wcAvatar", "");
+        d.distShort = sp.getString("wcShort", "");
+        d.distLong = sp.getString("wcLong", "");
+        d.mood = sp.getString("wcMood", "");
+        d.ts = sp.getLong("wcTs", 0);
+        d.ago = ago(d.ts);
+        return d;
     }
 
     static RemoteViews build(Context ctx, Data d, int kind, int wDp, int hDp) {
@@ -224,9 +272,11 @@ public class ParejaWidget extends AppWidgetProvider {
         float d = ctx.getResources().getDisplayMetrics().density;
         int w = Math.round(wDp * d);
         int h = Math.round(hDp * d);
-        int maxSide = 720;
-        if (Math.max(w, h) > maxSide) {
-            float k = maxSide / (float) Math.max(w, h);
+        // Android rechaza (TransactionTooLargeException, limite ~1 MB) los widgets con imagenes grandes
+        // y el widget queda en blanco o desaparece. Con 120 mil pixeles (~480 KB) entra siempre.
+        long maxPx = 120000L;
+        if ((long) w * h > maxPx) {
+            float k = (float) Math.sqrt(maxPx / (double) ((long) w * h));
             w = Math.round(w * k);
             h = Math.round(h * k);
             d = d * k;
@@ -398,6 +448,7 @@ public class ParejaWidget extends AppWidgetProvider {
         Data d = Data.of(1);
         d.name = pName;
         d.avatar = pAvatar;
+        d.ts = pTs;
         d.ago = ago(pTs);
         if (!Double.isNaN(myLat) && !Double.isNaN(myLng)) {
             double dk = km(myLat, myLng, pLat, pLng);
